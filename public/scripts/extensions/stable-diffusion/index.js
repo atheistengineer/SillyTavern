@@ -4265,6 +4265,26 @@ async function generateOpenAiImage(prompt, signal) {
     }
 }
 
+/* 
+ * Returns the appropriate image size string for AIMLAPI models.
+ * For 'aimlapi/seedream-5.5-uncensored', it converts the longest side to '1K', '2K', or '4K'.
+ * For other models, it returns the standard 'widthxheight' format.
+ */
+function getAimlapiImageSize(model, width, height) {
+    if (model !== 'aimlapi/seedream-5.5-uncensored') {
+        return `${width}x${height}`;
+    }
+
+    const longestSide = Math.max(width, height);
+    if (longestSide <= 1536) {
+        return '1K';
+    }
+    if (longestSide <= 3072) {
+        return '2K';
+    }
+    return '4K';
+}
+
 /**
  * Universal image generation via AIMLAPI:
  * - Builds the right request body for any model (OpenAI vs SD/Flux/Recraft).
@@ -4289,7 +4309,7 @@ async function generateAimlapiImage(prompt, signal) {
         if (extension_settings.sd.seed >= 0) body.seed = extension_settings.sd.seed;
     } else {
         body.n = 1;
-        body.size = `${extension_settings.sd.width}x${extension_settings.sd.height}`;
+        body.size = getAimlapiImageSize(model, extension_settings.sd.width, extension_settings.sd.height);
         body.quality = extension_settings.sd.openai_quality;
         body.style = extension_settings.sd.openai_style;
     }
