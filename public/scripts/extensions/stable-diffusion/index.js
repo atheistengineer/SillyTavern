@@ -1,4 +1,5 @@
 import { Popper } from '../../../lib.js';
+import { getAimlapiSizeConfig, getAimlapiSizePayload, getClosestLimitedSize } from './aimlapi-size.js';
 import {
     animation_duration,
     appendMediaToMessage,
@@ -70,6 +71,7 @@ export { MODULE_NAME };
 const MODULE_NAME = 'sd';
 // This is a 1x1 transparent PNG
 const PNG_PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+const AIMLAPI_RESOLUTION_PREFIX = 'sd_res_aimlapi_';
 
 const sources = {
     extras: 'extras',
@@ -257,6 +259,7 @@ const defaultSettings = {
     dimension_step: 64,
     width: 512,
     height: 512,
+    aimlapi_size: '',
 
     prompt_prefix: defaultPrefix,
     negative_prompt: defaultNegative,
@@ -1117,6 +1120,116 @@ const resolutionOptions = {
     sd_res_960x1728: { width: 960, height: 1728, name: '960x1728 (9:16, Z.AI)' },
 };
 
+function getAimlapiSizeConfigForCurrentModel() {
+    if (extension_settings.sd.source !== sources.aimlapi) {
+        return undefined;
+    }
+
+    return getAimlapiSizeConfig(extension_settings.sd.model);
+}
+
+function populateResolutionOptions() {
+    const selectedSize = extension_settings.sd.aimlapi_size;
+    const config = getAimlapiSizeConfigForCurrentModel();
+    const limitedSizes = config?.format === 'limited' ? config.sizes : undefined;
+    $('#sd_resolution').empty();
+
+    for (const [key, value] of Object.entries(resolutionOptions)) {
+        if ((limitedSizes && !value.aimlapiSize) || (!limitedSizes && value.aimlapiSize)) {
+            continue;
+        }
+        const option = document.createElement('option');
+        option.value = key;
+        option.text = value.name;
+        option.selected = value.aimlapiSize === selectedSize;
+        $('#sd_resolution').append(option);
+    }
+
+    if (!selectedSize) {
+        $('#sd_resolution').val(getClosestKnownResolution());
+    }
+}
+
+function clearAimlapiResolutionOptions() {
+    for (const key of Object.keys(resolutionOptions)) {
+        if (key.startsWith(AIMLAPI_RESOLUTION_PREFIX)) {
+            delete resolutionOptions[key];
+        }
+    }
+
+    $('#sd_width, #sd_height, #sd_width_value, #sd_height_value')
+        .attr('min', extension_settings.sd.dimension_min)
+        .attr('max', extension_settings.sd.dimension_max)
+        .attr('step', extension_settings.sd.dimension_step);
+}
+
+function loadAimlapiResolutionOptions() {
+    clearAimlapiResolutionOptions();
+    const config = getAimlapiSizeConfigForCurrentModel();
+
+    if (!config) {
+        extension_settings.sd.aimlapi_size = '';
+        populateResolutionOptions();
+        return;
+    }
+
+    if (config.format === 'limited') {
+        const limitedSizes = config.sizes || [];
+        for (const size of limitedSizes) {
+            const pixels = Number.parseFloat(size) * 1024;
+            resolutionOptions[`${AIMLAPI_RESOLUTION_PREFIX}${size}`] = {
+                width: pixels,
+                height: pixels,
+                name: `${size} (AI/ML API)`,
+                aimlapiSize: size,
+            };
+        }
+
+        if (!limitedSizes.includes(extension_settings.sd.aimlapi_size)) {
+            extension_settings.sd.aimlapi_size = getClosestLimitedSize(
+                extension_settings.sd.width,
+                extension_settings.sd.height,
+                limitedSizes,
+            );
+        }
+
+        const pixels = Number.parseFloat(extension_settings.sd.aimlapi_size) * 1024;
+        extension_settings.sd.width = pixels;
+        extension_settings.sd.height = pixels;
+        $('#sd_width, #sd_height, #sd_width_value, #sd_height_value')
+            .attr('min', Math.min(...limitedSizes.map(size => Number.parseFloat(size) * 1024)))
+            .attr('max', Math.max(...limitedSizes.map(size => Number.parseFloat(size) * 1024)));
+        $('#sd_width, #sd_width_value').val(pixels);
+        $('#sd_height, #sd_height_value').val(pixels);
+    } else {
+        extension_settings.sd.aimlapi_size = '';
+        if (typeof config.min === 'number') {
+            $('#sd_width, #sd_height, #sd_width_value, #sd_height_value').attr('min', config.min);
+        }
+        if (typeof config.max === 'number') {
+            $('#sd_width, #sd_height, #sd_width_value, #sd_height_value').attr('max', config.max);
+        }
+        if (typeof config.multipleOf === 'number') {
+            $('#sd_width, #sd_height, #sd_width_value, #sd_height_value').attr('step', config.multipleOf);
+        }
+
+        const { value } = getAimlapiSizePayload(
+            extension_settings.sd.model,
+            extension_settings.sd.width,
+            extension_settings.sd.height,
+        );
+        if (typeof value === 'object') {
+            extension_settings.sd.width = value.width;
+            extension_settings.sd.height = value.height;
+            $('#sd_width, #sd_width_value').val(value.width);
+            $('#sd_height, #sd_height_value').val(value.height);
+        }
+    }
+
+    populateResolutionOptions();
+    saveSettingsDebounced();
+}
+
 function onResolutionChange() {
     const selectedOption = $('#sd_resolution').val();
     const selectedResolution = resolutionOptions[selectedOption];
@@ -1128,6 +1241,8 @@ function onResolutionChange() {
 
     $('#sd_height').val(selectedResolution.height).trigger('input');
     $('#sd_width').val(selectedResolution.width).trigger('input');
+    extension_settings.sd.aimlapi_size = selectedResolution.aimlapiSize || '';
+    saveSettingsDebounced();
 }
 
 function onSchedulerChange() {
@@ -1138,12 +1253,38 @@ function onSchedulerChange() {
 function onWidthInput() {
     extension_settings.sd.width = Number($('#sd_width').val());
     $('#sd_width_value').val(extension_settings.sd.width);
+    const config = getAimlapiSizeConfigForCurrentModel();
+    if (config?.format === 'limited') {
+        const limitedSizes = config.sizes || [];
+        extension_settings.sd.aimlapi_size = getClosestLimitedSize(extension_settings.sd.width, extension_settings.sd.height, limitedSizes);
+        const pixels = Number.parseFloat(extension_settings.sd.aimlapi_size) * 1024;
+        extension_settings.sd.width = pixels;
+        extension_settings.sd.height = pixels;
+        $('#sd_width, #sd_width_value').val(pixels);
+        $('#sd_height, #sd_height_value').val(pixels);
+        populateResolutionOptions();
+    } else {
+        extension_settings.sd.aimlapi_size = '';
+    }
     saveSettingsDebounced();
 }
 
 function onHeightInput() {
     extension_settings.sd.height = Number($('#sd_height').val());
     $('#sd_height_value').val(extension_settings.sd.height);
+    const config = getAimlapiSizeConfigForCurrentModel();
+    if (config?.format === 'limited') {
+        const limitedSizes = config.sizes || [];
+        extension_settings.sd.aimlapi_size = getClosestLimitedSize(extension_settings.sd.width, extension_settings.sd.height, limitedSizes);
+        const pixels = Number.parseFloat(extension_settings.sd.aimlapi_size) * 1024;
+        extension_settings.sd.width = pixels;
+        extension_settings.sd.height = pixels;
+        $('#sd_width, #sd_width_value').val(pixels);
+        $('#sd_height, #sd_height_value').val(pixels);
+        populateResolutionOptions();
+    } else {
+        extension_settings.sd.aimlapi_size = '';
+    }
     saveSettingsDebounced();
 }
 
@@ -1523,8 +1664,10 @@ async function validateComfyRunPodUrl() {
 async function onModelChange() {
     const selectedModel = $('#sd_model').find(':selected');
     extension_settings.sd.model = selectedModel.val();
+    extension_settings.sd.aimlapi_size = '';
     saveSettingsDebounced();
     toggleMinimaxModelControls();
+    await loadAimlapiResolutionOptions();
 
     if (extension_settings.sd.model && extension_settings.sd.source === sources.electronhub) {
         const cachedModel = selectedModel.data('model');
@@ -2067,6 +2210,7 @@ async function loadModels() {
         extension_settings.sd.model = models[0].value;
         $('#sd_model').val(extension_settings.sd.model).trigger('change');
     }
+    await loadAimlapiResolutionOptions();
 }
 
 /**
@@ -4265,26 +4409,6 @@ async function generateOpenAiImage(prompt, signal) {
     }
 }
 
-/* 
- * Returns the appropriate image size string for AIMLAPI models.
- * For 'aimlapi/seedream-5.5-uncensored', it converts the longest side to '1K', '2K', or '4K'.
- * For other models, it returns the standard 'widthxheight' format.
- */
-function getAimlapiImageSize(model, width, height) {
-    if (model !== 'aimlapi/seedream-5.5-uncensored') {
-        return `${width}x${height}`;
-    }
-
-    const longestSide = Math.max(width, height);
-    if (longestSide <= 1536) {
-        return '1K';
-    }
-    if (longestSide <= 3072) {
-        return '2K';
-    }
-    return '4K';
-}
-
 /**
  * Universal image generation via AIMLAPI:
  * - Builds the right request body for any model (OpenAI vs SD/Flux/Recraft).
@@ -4299,19 +4423,32 @@ async function generateAimlapiImage(prompt, signal) {
         model.startsWith('stable') ||
         model === 'recraft-v3' ||
         model === 'triposr';
+    const sizeConfig = getAimlapiSizeConfig(model);
+    const useSizePayload = !isSdLike || sizeConfig?.format === 'object';
 
     const body = { prompt, model };
     if (isSdLike) {
         body.steps = clamp(extension_settings.sd.steps, 1, 50);
         body.guidance = clamp(extension_settings.sd.scale, 1.5, 5);
-        body.width = clamp(extension_settings.sd.width, 256, 1440);
-        body.height = clamp(extension_settings.sd.height, 256, 1440);
+        if (!useSizePayload) {
+            body.width = clamp(extension_settings.sd.width, 256, 1440);
+            body.height = clamp(extension_settings.sd.height, 256, 1440);
+        }
         if (extension_settings.sd.seed >= 0) body.seed = extension_settings.sd.seed;
     } else {
         body.n = 1;
-        body.size = getAimlapiImageSize(model, extension_settings.sd.width, extension_settings.sd.height);
         body.quality = extension_settings.sd.openai_quality;
         body.style = extension_settings.sd.openai_style;
+    }
+
+    if (useSizePayload) {
+        const { field, value } = getAimlapiSizePayload(
+            model,
+            extension_settings.sd.width,
+            extension_settings.sd.height,
+            extension_settings.sd.aimlapi_size,
+        );
+        body[field] = value;
     }
 
     const res = await fetch('/api/sd/aimlapi/generate-image', {
@@ -6121,12 +6258,7 @@ export async function init() {
         });
     }
 
-    for (const [key, value] of Object.entries(resolutionOptions)) {
-        const option = document.createElement('option');
-        option.value = key;
-        option.text = value.name;
-        $('#sd_resolution').append(option);
-    }
+    populateResolutionOptions();
 
     eventSource.on(event_types.EXTRAS_CONNECTED, async () => {
         if (extension_settings.sd.source === sources.extras) {

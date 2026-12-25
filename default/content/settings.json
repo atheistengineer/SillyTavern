@@ -286,6 +286,7 @@
             "dimension_step": 64,
             "width": 512,
             "height": 512,
+            "aimlapi_size": "",
             "prompt_prefix": "best quality, absurdres, masterpiece,",
             "negative_prompt": "lowres, bad anatomy, bad hands, text, error, cropped, worst quality, low quality, normal quality, jpeg artifacts, signature, watermark, username, blurry",
             "sampler": "DDIM",
